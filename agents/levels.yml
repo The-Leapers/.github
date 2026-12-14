@@ -1,0 +1,50 @@
+# Agent otonomi seviyeleri: agent × repo (ITD-006, ITD-027).
+# Bu dosya R2'dir: yalnız Tech Lead approval'ıyla değişir; agent'lar değiştiremez.
+# Şema ve kontrol: python3 tools/check_levels.py (şema dosyanın başında yazılı).
+# Yeni agent veya repo L1'den başlar. Yükseltme koşulları: ITD-006.
+
+version: 1
+updated: 2026-12-14
+
+levels: [L0, L1, L2, L3]
+
+agents:
+  claude:
+    tool: Claude Code
+    apps: { The-Leapers: leapers-claude-agent, xLab-London: xlab-claude-agent }
+    branch_prefix: claude/
+  codex:
+    tool: Codex
+    apps: { The-Leapers: leapers-codex-agent, xLab-London: xlab-codex-agent }
+    branch_prefix: codex/
+  grok:
+    tool: Grok Build (eski Cursor)
+    apps: { The-Leapers: leapers-cursor-agent, xLab-London: xlab-cursor-agent }
+    branch_prefix: grok/
+  paperclip:
+    tool: Paperclip
+    apps: { The-Leapers: leapers-paperclip, xLab-London: xlab-paperclip }
+    branch_prefix: paperclip/
+
+# Her repo için her agent'ın seviyesi. Listede olmayan repoya agent App'i kurulmaz (ITD-027).
+repos:
+  The-Leapers/engineering-playbook: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  The-Leapers/infra: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  The-Leapers/lea-operations: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  The-Leapers/leapers-finance-dashboard: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  The-Leapers/marketing-dashboard: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  The-Leapers/paperclip-internal: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  The-Leapers/parasut-mcp: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  The-Leapers/the-leapers-assessment-app: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  The-Leapers/the-leapers-operations-cockpit: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  The-Leapers/the-leapers-simulation-engine: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  The-Leapers/the-leapers-soai-hub: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  The-Leapers/the-leapers-transcription-engine: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  The-Leapers/theleapers-reqcore: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  xLab-London/ai-journal: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  xLab-London/mail-cloud: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  xLab-London/mail-core: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  xLab-London/mail-ops: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  xLab-London/xlab-photos: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  xLab-London/xlab-photos-cloud: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
+  xLab-London/xlab-tasks: { claude: L1, codex: L1, grok: L1, paperclip: L1 }
