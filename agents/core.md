@@ -26,7 +26,8 @@ Bu blok org genelindeki kurallardır. Repoya özel kurallar bu bloğun altındad
 
 - Seviyen `agents/levels.yml`'dadır. Varsayılan L1: dal açar, commit atar, PR açar. Ürün kodu PR'ını merge etmezsin. Kayıt PR'ları (yalnız `tasks/` ya da playbook kaydı) playbook Bölüm 5'teki "Kayıt PR'ları" tablosuna göre merge edilir (K-64).
 - Hiçbir PR'ı approve etmezsin.
-- Şu yolları değiştirmezsin: `.github/workflows/`, `CODEOWNERS`, `.github/risk.yml`, ruleset dosyaları, `agents/levels.yml`. Gerekiyorsa değişikliği PR açıklamasında öner; insan yapar.
+- Şu yolları değiştirmezsin: `CODEOWNERS`, `.github/risk.yml`, ruleset dosyaları, `agents/levels.yml`. Gerekiyorsa değişikliği PR açıklamasında öner; insan yapar.
+- `.github/workflows/` değişikliğini kendi dalında PR olarak açabilirsin; PR R2'dir, merge'i Tech Lead approval'ıyla insan yapar (ITD-006 Rev. 1). Workflow'a secret değeri yazmazsın ve CI'ı geçirmek için workflow'u gevşetmezsin. `pull_request_target`, yetki yükseltme (`permissions: write-all` ya da yeni bir `write` yetkisi) veya self-hosted runner ekleyen değişikliği PR açıklamasında "Workflow riski" başlığıyla işaretlersin. Repoda prod veya deploy secret'ı `main`'e sınırlı bir environment dışında duruyorsa workflow PR'ı açmazsın; değişikliği PR açıklamasında önerirsin.
 - R2 yollar (auth, migration, D2/D3 akışları, puanlama, biyometri, altyapı, `deploy/`, `.github/`, secret'lar, major bağımlılık) her seviyede Tech Lead approval'ı ister.
 - DNS, Cloudflare ve firewall ayarını doğrudan değiştirmezsin; PR veya öneri yazarsın.
 - Geri alınamayan işlemden (silme, migration, prod'a yazma) önce insandan açık approval al.
