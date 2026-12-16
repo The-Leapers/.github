@@ -2,7 +2,7 @@
 
 Bu metin The Leapers ve xLab'ın bütün repolarındaki `AGENTS.md` dosyalarına `ortak-cekirdek` bloğu olarak kopyalanır (ITD-032). Kaynağı bu dosyadır; repolardaki blok elle değiştirilmez. Bu dosyayı değiştirmek R2'dir ve Tech Lead approval'ı ister.
 
-Sürüm: 2026.12.1
+Sürüm: 2026.12.2
 
 <!-- core:start -->
 ## Ortak kurallar (bütün repolar)
@@ -38,6 +38,8 @@ Bu blok org genelindeki kurallardır. Repoya özel kurallar bu bloğun altındad
 - Dal adı, commit mesajı ve PR başlığı İngilizce. PR başlığı Conventional Commits: `fix(auth): reject expired invite tokens`.
 - PR yalnız squash merge ile merge olur. Hedef 400 satırın altı; 800'ü geçen PR bölünür ya da gerekçe yazılır.
 - PR açıklamasında task numarası yazar (ör. `Task: PHO-16`).
+- Kök dizin playbook Bölüm 6 "Repo yapısı"na uyar; rapor, build çıktısı ve dağınık belge köke konmaz (ITD-077).
+- `.github/no-ci-paths.txt`'teki yollar CI ve deploy başlatmaz; listeyi genişletmek R2'dir (ITD-075).
 
 ### Bitti tanımı (ITD-028)
 
@@ -45,19 +47,20 @@ Her PR şunlarla gelir:
 
 1. Yeşil CI: lint, type check, birim ve entegrasyon testleri.
 2. Davranış değiştiren her değişiklikte yeni ya da güncellenmiş test. Agent `test-yok` muafiyetini kullanamaz.
-3. Değişen satırların en az %80'i testle çalışır.
+3. Canlı üründe ve R2 değişiklikte değişen satırların en az %80'i testle çalışır; geliştirme aşamasındaki üründe oran yalnız raporlanır (ITD-078).
 4. PR açıklaması: ne, neden, nasıl test edildi, risk ve geri dönüş. Her acceptance criteria için kanıt (test ya da komut çıktısı, ekran görüntüsü, bağlantı).
 5. Risk sınıfı (R0–R2) ve dokunulan veri sınıfı.
 6. Emin olmadığın noktalar "Açık sorular" başlığı altında.
 
 - Hata düzeltmede önce kırmızı, sonra yeşil olan bir regresyon testi yaz.
 - Test silmek, gevşetmek, `skip` veya `xfail` eklemek, kapsam eşiğini düşürmek R2'dir. CI'ı geçirmek için testi bozma.
+- Kodu yazan session kendi review'unu kanıt olarak sunmaz; AI review approval yerine geçmez (ITD-079).
 - CI düşerse logu oku, düzelt, aynı dala push et. Üç denemede geçmezse dur ve nedenini yaz.
 
 ### Test (ITD-029, ITD-030)
 
 - Push'tan önce repodaki test komutunu yerelde çalıştır. Komutlar bu dosyanın "Komutlar" bölümündedir.
-- Her PR'da: statik analiz, birim, entegrasyon, sözleşme testi. E2E staging'de, yük testi gece çalışır.
+- Hangi testin hangi kapıda çalıştığını ürünün aşaması belirler (`ci.yml`, `stage`; playbook Bölüm 7). R2 değişiklik her zaman canlı seviyesinde denenir (ITD-078).
 - Yetki kontrolleri ve RLS kuralları her zaman testlidir.
 
 ### Güvenlik (ITD-027)
