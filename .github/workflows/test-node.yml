@@ -1,0 +1,353 @@
+# Shared pull request checks for Node repositories (ITD-075, ITD-076, ITD-078).
+# Call it from a repository's .github/workflows/ci.yml; see templates/ci.yml.
+# Scripts are inline on purpose: a called workflow cannot read files from this private repository.
+name: test-node
+
+on:
+  workflow_call:
+    inputs:
+      stage:
+        description: "production | development. Decides which tests run at which gate (ITD-078)."
+        type: string
+        default: production
+      database:
+        description: "none | postgres. postgres runs test:integration with DATABASE_URL set."
+        type: string
+        default: none
+      postgres-version:
+        type: string
+        default: "17"
+      build:
+        description: "Run the build script."
+        type: boolean
+        default: true
+      env:
+        description: "KEY=VALUE lines for test and build. Placeholders only, never a secret."
+        type: string
+        default: ""
+      task-prefix:
+        description: "Task prefix, e.g. TAP. Required when the repository has tools/tasks.py."
+        type: string
+        default: ""
+      task-products:
+        description: "Product slug for tools/tasks.py, e.g. tap."
+        type: string
+        default: ""
+      working-directory:
+        type: string
+        default: "."
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  scope:
+    name: scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      static: ${{ steps.plan.outputs.static }}
+      test: ${{ steps.plan.outputs.test }}
+      integration: ${{ steps.plan.outputs.integration }}
+      build: ${{ steps.plan.outputs.build }}
+      audit: ${{ steps.plan.outputs.audit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide which jobs run
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          STAGE: ${{ inputs.stage }}
+          DATABASE: ${{ inputs.database }}
+          BUILD: ${{ inputs.build }}
+        run: |
+          case "$STAGE" in production|development) ;; *) echo "::error::stage must be production or development"; exit 1 ;; esac
+          case "$DATABASE" in none|postgres) ;; *) echo "::error::database must be none or postgres"; exit 1 ;; esac
+
+          code=true r2=true deps=true
+          if [[ "$EVENT" == pull_request ]]; then
+            # A pull request is checked out as a merge commit; its first parent is the base branch.
+            base=$(git rev-parse 'HEAD^1')
+            changed() { ! git diff --quiet --no-renames "$base" HEAD -- "$@"; }
+
+            # Only listed paths changed: nothing to test. No list or an empty diff: test.
+            exclude=()
+            if [[ -s .github/no-ci-paths.txt ]]; then
+              while IFS= read -r path || [[ -n "$path" ]]; do
+                case "$path" in ''|'#'*) continue ;; esac
+                exclude+=(":(top,exclude,glob)$path")
+              done < .github/no-ci-paths.txt
+            fi
+            if [[ ${#exclude[@]} -gt 0 ]] && changed ':(top)' && ! changed ':(top)' "${exclude[@]}"; then
+              code=false
+            fi
+
+            # R2 paths are always tested at production level. Default list until risk.yml exists.
+            changed ':(glob).github/**' ':(glob)**/migrations/**' ':(glob)**/auth/**' ':(glob)**/scoring/**' \
+              ':(glob)deploy/**' ':(glob)infra/**' || r2=false
+            changed ':(glob)**/package.json' ':(glob)**/package-lock.json' ':(glob)**/pnpm-lock.yaml' \
+              ':(glob)**/pnpm-workspace.yaml' || deps=false
+          fi
+
+          full=false ready=true
+          if [[ "$STAGE" == production || "$r2" == true ]]; then full=true; fi
+          if [[ "$DRAFT" == true ]]; then ready=false; fi
+
+          on() { local v; for v in "$@"; do [[ "$v" == true ]] || { echo false; return; }; done; echo true; }
+          early=false; if [[ "$full" == true || "$ready" == true ]]; then early=true; fi
+          db=false; if [[ "$DATABASE" != none ]]; then db=true; fi
+          {
+            echo "static=$code"
+            echo "test=$(on "$code" "$early")"
+            echo "integration=$(on "$code" "$ready" "$full" "$db")"
+            echo "build=$(on "$code" "$ready" "$BUILD")"
+            echo "audit=$(on "$code" "$deps")"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Check the pull request title
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|docs|chore|refactor|perf|test|ci|build|style|revert)(\([a-z0-9._/-]+\))?!?: .+'
+          if [[ ! "$TITLE" =~ $pattern ]]; then
+            echo "::error::PR title must follow Conventional Commits, e.g. fix(auth): reject expired tokens (ITD-001). Fix the title, then push a commit or close and reopen the pull request; a re-run still sees the old title."
+            exit 1
+          fi
+
+      - name: Scan the pull request's commits for secrets
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -w /repo \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git --redact --no-banner --verbose --log-opts="$(git rev-parse 'HEAD^1')..$(git rev-parse 'HEAD^2')" .
+
+      - name: Check that deploy workflows ignore the same paths
+        if: ${{ !cancelled() }}
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys, yaml
+          listing = pathlib.Path(".github/no-ci-paths.txt")
+          listed = [l.strip() for l in listing.read_text().splitlines() if l.strip() and not l.startswith("#")] if listing.exists() else []
+          bad = False
+          for path in sorted(pathlib.Path(".github/workflows").glob("*.y*ml")):
+              data = yaml.safe_load(path.read_text()) or {}
+              trigger = data.get("on", data.get(True))  # YAML 1.1 reads the key `on` as true
+              push = trigger.get("push") if isinstance(trigger, dict) else None
+              ignored = (push or {}).get("paths-ignore")
+              if ignored is not None and ignored != listed:
+                  print(f"::error file={path}::paths-ignore differs from .github/no-ci-paths.txt (ITD-075)")
+                  bad = True
+          sys.exit(bad)
+          PY
+
+      - name: Validate task files
+        if: ${{ !cancelled() && hashFiles('tools/tasks.py') != '' }}
+        env:
+          PREFIX: ${{ inputs.task-prefix }}
+          PRODUCTS: ${{ inputs.task-products }}
+        run: |
+          if [[ -z "$PREFIX" || -z "$PRODUCTS" ]]; then
+            echo "::error::set task-prefix and task-products in ci.yml"; exit 1
+          fi
+          python3 tools/tasks.py --check --prefix "$PREFIX" --products "$PRODUCTS"
+
+  static:
+    name: static
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.static != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &detect
+        name: Detect package manager and Node version
+        id: pm
+        run: |
+          if [[ -f pnpm-lock.yaml ]]; then
+            echo "name=pnpm" >> "$GITHUB_OUTPUT"
+            echo "lock=pnpm-lock.yaml" >> "$GITHUB_OUTPUT"
+            # pnpm/action-setup reads packageManager itself and rejects a second version.
+            if [[ "$(node -p "require('./package.json').packageManager ?? ''")" != pnpm@* ]]; then
+              echo "pnpm-version=10" >> "$GITHUB_OUTPUT"
+            fi
+          elif [[ -f package-lock.json ]]; then
+            echo "name=npm" >> "$GITHUB_OUTPUT"
+            echo "lock=package-lock.json" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::no pnpm-lock.yaml or package-lock.json"; exit 1
+          fi
+          node_version=22
+          if [[ -f .nvmrc ]]; then node_version=$(tr -d '[:space:]' < .nvmrc); fi
+          echo "node=$node_version" >> "$GITHUB_OUTPUT"
+      - &pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.pm.outputs.name == 'pnpm'
+        with:
+          version: ${{ steps.pm.outputs.pnpm-version }}
+          package_json_file: ${{ inputs.working-directory }}/package.json
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ steps.pm.outputs.node }}
+          cache: ${{ steps.pm.outputs.name }}
+          cache-dependency-path: ${{ inputs.working-directory }}/${{ steps.pm.outputs.lock }}
+      - &install
+        name: Install dependencies
+        env:
+          PM: ${{ steps.pm.outputs.name }}
+        run: if [[ "$PM" == pnpm ]]; then pnpm install --frozen-lockfile; else npm ci; fi
+      # A missing script fails: npm and pnpm both exit non-zero, so a missing check stays visible.
+      - run: ${{ steps.pm.outputs.name }} run lint
+      - run: ${{ steps.pm.outputs.name }} run typecheck
+
+  test:
+    name: test
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.test != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    services:
+      postgres:
+        # An empty image name starts no service.
+        image: ${{ needs.scope.outputs.integration == 'true' && format('postgres:{0}-alpine', inputs.postgres-version) || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - *checkout
+      - *detect
+      - *pnpm
+      - *node
+      - *install
+      - &env
+        name: Set test environment
+        env:
+          CI_ENV: ${{ inputs.env }}
+        run: printf '%s\n' "$CI_ENV" >> "$GITHUB_ENV"
+      - run: ${{ steps.pm.outputs.name }} run test
+      - if: needs.scope.outputs.integration == 'true'
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: ${{ steps.pm.outputs.name }} run test:integration
+
+  build:
+    name: build
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.build != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - *checkout
+      - *detect
+      - *pnpm
+      - *node
+      - *install
+      - *env
+      - run: ${{ steps.pm.outputs.name }} run build
+
+  audit:
+    name: audit
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.audit != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - *detect
+      - *pnpm
+      - *node
+      - name: Reject high and critical advisories this pull request adds
+        env:
+          PM: ${{ steps.pm.outputs.name }}
+          LOCK: ${{ steps.pm.outputs.lock }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          before=$(mktemp -d) after=$(mktemp -d)
+          for file in package.json "$LOCK" pnpm-workspace.yaml; do
+            if [[ -f "$file" ]]; then cp "$file" "$after/"; fi
+            if [[ "$EVENT" == pull_request ]] && git cat-file -e "HEAD^1:./$file" 2>/dev/null; then
+              git show "HEAD^1:./$file" > "$before/$file"
+            fi
+          done
+          report() {
+            if [[ ! -f "$1/$LOCK" ]]; then echo '{"advisories":{}}'; return; fi
+            # Both exit non-zero when they find something; the JSON is checked below instead.
+            if [[ "$PM" == pnpm ]]; then (cd "$1" && pnpm audit --json) || true
+            else (cd "$1" && npm audit --package-lock-only --json) || true; fi
+          }
+          report "$before" > "$before/report.json"
+          report "$after" > "$after/report.json"
+          python3 - "$before/report.json" "$after/report.json" <<'PY'
+          import json, sys
+          def advisories(path):
+              data = json.load(open(path))
+              if "advisories" in data:  # pnpm
+                  rows = [(a.get("github_advisory_id") or a["id"], a["severity"], a["module_name"]) for a in data["advisories"].values()]
+              elif "vulnerabilities" in data:  # npm
+                  rows = [(v["url"].rsplit("/", 1)[-1], v["severity"], v["name"])
+                          for entry in data["vulnerabilities"].values() for v in entry["via"] if isinstance(v, dict)]
+              else:
+                  sys.exit(f"::error::audit did not return a report: {json.dumps(data)[:300]}")
+              return {(i, name): severity for i, severity, name in rows if severity in ("high", "critical")}
+          before, after = map(advisories, sys.argv[1:])
+          added = {key: severity for key, severity in after.items() if key not in before}
+          print(f"{len(after)} high or critical in total, {len(added)} added by this pull request")
+          for (advisory, name), severity in sorted(added.items(), key=str):
+              print(f"::error::{severity}: {name} {advisory}")
+          sys.exit(bool(added))
+          PY
+
+  # The only required check. A job may be skipped only when scope decided so.
+  ci:
+    name: ci
+    needs: [scope, static, test, build, audit]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check every result
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS"])
+          planned = needs["scope"]["outputs"]
+          failed = False
+          for job, data in needs.items():
+              skipped_by_plan = data["result"] == "skipped" and needs["scope"]["result"] == "success" and planned.get(job) == "false"
+              ok = data["result"] == "success" or skipped_by_plan
+              print(f"{'ok  ' if ok else 'FAIL'} {job}: {data['result']}")
+              failed |= not ok
+          sys.exit(failed)
+          PY

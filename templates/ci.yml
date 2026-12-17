@@ -1,0 +1,27 @@
+# Copy to .github/workflows/ci.yml (engineering-playbook ITD-076, ITD-078).
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  standard:
+    uses: The-Leapers/.github/.github/workflows/test-node.yml@v1
+    with:
+      stage: production # production | development
+      database: none # none | postgres
+      build: true
+      task-prefix: XXX
+      task-products: product-slug
+      # Placeholders for test and build. Never a secret.
+      # env: |
+      #   NEXT_PUBLIC_APP_URL=http://localhost:3000
+  # Project-specific checks go here as separate jobs.
