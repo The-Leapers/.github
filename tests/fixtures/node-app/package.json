@@ -1,0 +1,16 @@
+{
+  "name": "shared-workflow-fixture",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.17.1",
+  "scripts": {
+    "lint": "node --check index.mjs",
+    "typecheck": "node --check index.test.mjs",
+    "test": "node --test index.test.mjs",
+    "test:integration": "node --test database.integration.mjs",
+    "build": "node index.mjs"
+  },
+  "dependencies": {
+    "postgres": "3.4.7"
+  }
+}
