@@ -16,11 +16,9 @@ jobs:
   standard:
     uses: The-Leapers/.github/.github/workflows/test-node.yml@v1
     with:
-      stage: production # production | development
+      stage: ${{ vars.XLAB_STAGE || 'production' }} # production | development
       database: none # none | postgres
       build: true
-      task-prefix: XXX
-      task-products: product-slug
       # Placeholders for test and build. Never a secret.
       # env: |
       #   NEXT_PUBLIC_APP_URL=http://localhost:3000

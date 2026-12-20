@@ -26,11 +26,11 @@ on:
         type: string
         default: ""
       task-prefix:
-        description: "Task prefix, e.g. TAP. Required when the repository has tools/tasks.py."
+        description: Unused since PL-004 (records live in xLab Tasks); kept so existing callers do not break.
         type: string
         default: ""
       task-products:
-        description: "Product slug for tools/tasks.py, e.g. tap."
+        description: Unused since PL-004; kept so existing callers do not break.
         type: string
         default: ""
       working-directory:
@@ -151,16 +151,6 @@ jobs:
           sys.exit(bad)
           PY
 
-      - name: Validate task files
-        if: ${{ !cancelled() && hashFiles('tools/tasks.py') != '' }}
-        env:
-          PREFIX: ${{ inputs.task-prefix }}
-          PRODUCTS: ${{ inputs.task-products }}
-        run: |
-          if [[ -z "$PREFIX" || -z "$PRODUCTS" ]]; then
-            echo "::error::set task-prefix and task-products in ci.yml"; exit 1
-          fi
-          python3 tools/tasks.py --check --prefix "$PREFIX" --products "$PRODUCTS"
 
   static:
     name: static
