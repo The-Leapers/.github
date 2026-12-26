@@ -1,0 +1,181 @@
+# Shared pull request checks for Python repositories (KR-009: uv, ruff, pyright, pytest).
+# Call it from a repository's .github/workflows/ci.yml; see templates/ci-python.yml.
+# Tool versions come from the repository's uv.lock, so CI and a laptop run the same ones.
+name: test-python
+
+on:
+  workflow_call:
+    inputs:
+      stage:
+        description: "production | development. Decides which tests run at which gate."
+        type: string
+        default: production
+      database:
+        description: "none | postgres. postgres runs tests marked `integration` with DATABASE_URL set."
+        type: string
+        default: none
+      postgres-version:
+        type: string
+        default: "17"
+      env:
+        description: "KEY=VALUE lines for tests. Placeholders only, never a secret."
+        type: string
+        default: ""
+      working-directory:
+        type: string
+        default: "."
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  scope:
+    uses: ./.github/workflows/scope.yml
+    with:
+      stage: ${{ inputs.stage }}
+      database: ${{ inputs.database }}
+      build: false
+
+  static:
+    name: static
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.static != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # uv also installs the Python version named in .python-version or requires-python.
+      - &uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          enable-cache: true
+          cache-dependency-glob: ${{ inputs.working-directory }}/uv.lock
+      # --locked fails when uv.lock is missing or does not match pyproject.toml.
+      - &install
+        name: Install dependencies
+        run: uv sync --locked
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync ruff format --check .
+      - run: uv run --no-sync pyright
+
+  test:
+    name: test
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.test != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    services:
+      postgres:
+        # An empty image name starts no service.
+        image: ${{ needs.scope.outputs.integration == 'true' && format('postgres:{0}-alpine', inputs.postgres-version) || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - *checkout
+      - *uv
+      - *install
+      - name: Set test environment
+        env:
+          CI_ENV: ${{ inputs.env }}
+        run: printf '%s\n' "$CI_ENV" >> "$GITHUB_ENV"
+      # pytest exits non-zero when it collects no test, so a missing suite stays visible.
+      - run: uv run --no-sync pytest -m "not integration"
+      - if: needs.scope.outputs.integration == 'true'
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: uv run --no-sync pytest -m integration
+
+  audit:
+    name: audit
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.audit != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - *uv
+      # uv reports no severity, so unlike test-node every added advisory fails.
+      # `uv audit` is a preview command; its JSON is only as stable as the uv version pinned above.
+      - name: Reject advisories this pull request adds
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          reports=$(mktemp -d)
+          report() {
+            if [[ ! -f uv.lock ]]; then echo '{"vulnerabilities":[]}'; return; fi
+            # Exits non-zero when it finds something; the JSON is checked below instead.
+            uv audit --frozen --output-format json || true
+          }
+          echo '{"vulnerabilities":[]}' > "$reports/before.json"
+          if [[ "$EVENT" == pull_request ]]; then
+            prefix=$(git rev-parse --show-prefix)
+            git worktree add --quiet --detach "$reports/base" 'HEAD^1'
+            if [[ -d "$reports/base/$prefix" ]]; then
+              (cd "$reports/base/$prefix" && report) > "$reports/before.json"
+            fi
+          fi
+          report > "$reports/after.json"
+          python3 - "$reports/before.json" "$reports/after.json" <<'PY'
+          import json, sys
+          def advisories(path):
+              text = open(path).read()
+              try:
+                  rows = json.loads(text)["vulnerabilities"]
+              except (ValueError, KeyError):
+                  sys.exit(f"::error::audit did not return a report: {text[:300]}")
+              return {(row["id"], row["dependency"]["name"]): row for row in rows}
+          before, after = map(advisories, sys.argv[1:])
+          added = [row for key, row in sorted(after.items()) if key not in before]
+          print(f"{len(after)} in total, {len(added)} added by this pull request")
+          for row in added:
+              fixed = ", ".join(row.get("fix_versions") or []) or "none"
+              print(f"::error::{row['dependency']['name']} {row['dependency']['version']} {row['id']} (fixed in: {fixed})")
+          sys.exit(bool(added))
+          PY
+
+  # The only required check. A job may be skipped only when scope decided so.
+  ci:
+    name: ci
+    needs: [scope, static, test, audit]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check every result
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS"])
+          planned = needs["scope"]["outputs"]
+          failed = False
+          for job, data in needs.items():
+              skipped_by_plan = data["result"] == "skipped" and needs["scope"]["result"] == "success" and planned.get(job) == "false"
+              ok = data["result"] == "success" or skipped_by_plan
+              print(f"{'ok  ' if ok else 'FAIL'} {job}: {data['result']}")
+              failed |= not ok
+          sys.exit(failed)
+          PY

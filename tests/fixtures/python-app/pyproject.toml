@@ -1,0 +1,16 @@
+[project]
+name = "example"
+version = "0.0.0"
+requires-python = ">=3.12"
+dependencies = ["psycopg[binary]"]
+
+[dependency-groups]
+dev = ["pyright", "pytest", "ruff"]
+
+[build-system]
+requires = ["uv_build"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+addopts = "--strict-markers"
+markers = ["integration: needs a real PostgreSQL in DATABASE_URL"]

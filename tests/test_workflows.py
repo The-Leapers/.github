@@ -1,4 +1,4 @@
-"""Run the inline scripts of test-node.yml against temporary git repositories."""
+"""Run the inline scripts of the shared workflows against temporary git repositories."""
 import json
 import os
 from pathlib import Path
@@ -12,7 +12,12 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
-JOBS = yaml.safe_load((WORKFLOWS / "test-node.yml").read_text())["jobs"]
+def jobs(name):
+    return yaml.safe_load((WORKFLOWS / f"{name}.yml").read_text())["jobs"]
+
+
+NODE, PYTHON = jobs("test-node"), jobs("test-python")
+JOBS = {**NODE, "scope": jobs("scope")["scope"], "audit-python": PYTHON["audit"]}
 LIST = "# comment\ntasks/**\nAGENTS.md\n"
 GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
 
@@ -98,8 +103,12 @@ class PlanTest(RepositoryTest):
         self.assertEqual(self.plan(stage="development"), {"static", "test", "integration", "build"})
 
     def test_dependency_change_runs_audit(self):
-        self.pull_request({"pnpm-lock.yaml": "lock\n"})
-        self.assertIn("audit", self.plan(draft="true"))
+        for lock in ("pnpm-lock.yaml", "apps/api/uv.lock"):
+            with self.subTest(lock=lock):
+                self.doCleanups()
+                self.setUp()
+                self.pull_request({lock: "lock\n"})
+                self.assertIn("audit", self.plan(draft="true"))
 
     def test_file_moved_into_a_listed_folder_is_code(self):
         self.git("switch", "--quiet", "--create", "feature")
@@ -190,6 +199,41 @@ class AuditTest(RepositoryTest):
         self.assertNotEqual(result.returncode, 0)
 
 
+class PythonAuditTest(RepositoryTest):
+    def audit(self, before, after):
+        """Each uv.lock holds the report that a fake uv prints."""
+        if before is not None:
+            self.write({"uv.lock": json.dumps(before)})
+            self.commit()
+        self.pull_request({"uv.lock": json.dumps(after)})
+        binary = self.repo.parent / "bin"
+        binary.mkdir()
+        (binary / "uv").write_text("#!/bin/bash\ncat uv.lock\nexit 1\n")
+        (binary / "uv").chmod(0o755)
+        return self.run_script("audit-python", "Reject advisories this pull request adds",
+                               EVENT="pull_request", PATH=f"{binary}:{os.environ['PATH']}")
+
+    @staticmethod
+    def report(*ids):
+        return {"vulnerabilities": [{"id": i, "dependency": {"name": "m", "version": "1"}, "fix_versions": ["2"]}
+                                    for i in ids]}
+
+    def test_existing_advisory_passes(self):
+        self.assertEqual(self.audit(self.report("GHSA-old"), self.report("GHSA-old")).returncode, 0)
+
+    def test_added_advisory_fails(self):
+        result = self.audit(self.report("GHSA-old"), self.report("GHSA-old", "GHSA-new"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("GHSA-new", result.stdout)
+        self.assertNotIn("GHSA-old", result.stdout)
+
+    def test_first_lock_file_counts_as_added(self):
+        self.assertEqual(self.audit(None, self.report("GHSA-new")).returncode, 1)
+
+    def test_failed_audit_is_not_a_pass(self):
+        self.assertNotEqual(self.audit(self.report(), {"error": "offline"}).returncode, 0)
+
+
 class ResultTest(RepositoryTest):
     def result(self, scope="success", plan=None, **jobs):
         needs = {"scope": {"result": scope, "outputs": plan or {}}}
@@ -216,7 +260,11 @@ class PinTest(unittest.TestCase):
                     self.assertRegex(target, r"@[0-9a-f]{40}$", path.name)
 
     def test_ci_waits_for_every_job(self):
-        self.assertEqual(set(JOBS["ci"]["needs"]), set(JOBS) - {"ci"})
+        for workflow in (NODE, PYTHON):
+            self.assertEqual(set(workflow["ci"]["needs"]), set(workflow) - {"ci"})
+
+    def test_result_check_is_the_same_everywhere(self):
+        self.assertEqual(NODE["ci"]["steps"], PYTHON["ci"]["steps"])
 
 
 if __name__ == "__main__":
