@@ -115,7 +115,11 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - *uv
+      # No cache: nothing is installed here, and saving a missing cache folder fails the job.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          enable-cache: false
       # uv reports no severity, so unlike test-node every added advisory fails.
       # `uv audit` is a preview command; its JSON is only as stable as the uv version pinned above.
       - name: Reject advisories this pull request adds

@@ -263,6 +263,14 @@ class PinTest(unittest.TestCase):
         for workflow in (NODE, PYTHON):
             self.assertEqual(set(workflow["ci"]["needs"]), set(workflow) - {"ci"})
 
+    def test_audit_does_not_cache(self):
+        """audit installs nothing, so saving a package cache fails the job when no cache exists yet."""
+        node = next(s for s in NODE["audit"]["steps"] if "setup-node" in s.get("uses", ""))
+        uv = next(s for s in PYTHON["audit"]["steps"] if "setup-uv" in s.get("uses", ""))
+        self.assertNotIn("cache", node["with"])
+        self.assertIs(node["with"]["package-manager-cache"], False)
+        self.assertIs(uv["with"]["enable-cache"], False)
+
     def test_result_check_is_the_same_everywhere(self):
         self.assertEqual(NODE["ci"]["steps"], PYTHON["ci"]["steps"])
 
