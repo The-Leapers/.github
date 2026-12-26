@@ -1,3 +1,3 @@
-FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
-USER nobody
-CMD ["true"]
+# Empty base on purpose: a distribution image would fail this repository's CI on every new advisory.
+FROM scratch
+COPY Dockerfile /Dockerfile
