@@ -9,6 +9,8 @@ The Leapers ve xLab'ın ortak kaynak reposu (ITD-025). Buradaki kurallar iki org
 | `.github/workflows/test-node.yml` | Node repolarının ortak PR kontrolleri; tek zorunlu kontrol `ci` | ITD-075, ITD-076, ITD-078 |
 | `.github/workflows/test-python.yml` | Python repolarının ortak PR kontrolleri: uv, ruff, pyright, pytest | KR-009 |
 | `.github/workflows/scope.yml` | İkisinin ortak kapı kararı, PR başlığı ve secret taraması; doğrudan çağrılmaz | ITD-078 |
+| `.github/workflows/image-release.yml` | İmajı bir kez üretir, tarar, `main`'de GHCR'ye koyar, digest verir | KR-005 |
+| `.github/workflows/deploy-compose.yml` | Digest'i zorunlu komutlu SSH ile sunucuya çıkarır; geri dönüş eski digest'le aynı çağrıdır | KR-005 |
 | `templates/ci.yml`, `templates/ci-python.yml` | Ortak kontrolleri çağıran `ci.yml` örneği | ITD-076 |
 
 Kurallar ve gerekçeleri: The-Leapers/engineering-playbook (Bölüm 9, ITD-006, ITD-032). Bu repoya her değişiklik PR ile gelir; `agents/` R2'dir, Tech Lead approval'ı ister.
