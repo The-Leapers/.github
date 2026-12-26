@@ -1,0 +1,80 @@
+# Deploys an image digest to a Docker Compose server over a forced-command SSH key (KR-005).
+# Rolling back is the same call with an older digest.
+# Server side: the key may run one script only. It gets the digest in SSH_ORIGINAL_COMMAND and a short-lived
+# GHCR token on stdin, runs migrations, waits for health and returns to the previous digest on failure.
+# Reference implementation: xLab-London/xlab-tasks, deploy/ci-deploy.sh and deploy/deploy.sh.
+name: deploy-compose
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "GitHub environment that holds the two secrets, e.g. staging or production."
+        type: string
+        required: true
+      digest:
+        description: "sha256:... from image-release."
+        type: string
+        required: true
+      host:
+        type: string
+        required: true
+      user:
+        type: string
+        default: deploy
+      health-url:
+        description: "Public URL that answers 2xx when the service is healthy."
+        type: string
+        required: true
+    secrets:
+      # Set them on the environment, not on the repository.
+      DEPLOY_SSH_KEY:
+        required: false
+      DEPLOY_KNOWN_HOSTS:
+        required: false
+
+# No `permissions` block: the server pulls with the caller's token, so the caller grants `packages: read`.
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy:
+    name: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ inputs.health-url }}
+    concurrency:
+      group: deploy-${{ github.repository }}-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - name: Deploy the digest
+        env:
+          DIGEST: ${{ inputs.digest }}
+          TARGET: ${{ inputs.user }}@${{ inputs.host }}
+          REF: ${{ github.ref }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$REF" != refs/heads/main ]]; then echo "::error::deploys run only from main"; exit 1; fi
+          if [[ ! "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then echo "::error::invalid digest"; exit 1; fi
+          if [[ ! "$TARGET" =~ ^[a-z_][a-z0-9_-]*@[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then echo "::error::invalid user or host"; exit 1; fi
+          if [[ -z "$SSH_KEY" || -z "$KNOWN_HOSTS" ]]; then
+            echo "::error::DEPLOY_SSH_KEY or DEPLOY_KNOWN_HOSTS is missing in the environment"; exit 1
+          fi
+          umask 077
+          files=$(mktemp -d)
+          trap 'rm -rf "$files"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$files/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$files/hosts"
+          printf '%s\n' "$GHCR_TOKEN" | ssh -i "$files/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$files/hosts" -o ConnectTimeout=20 \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$TARGET" "$DIGEST"
+      - name: Check the public address
+        env:
+          HEALTH_URL: ${{ inputs.health-url }}
+        run: curl -fsS --retry 20 --retry-delay 3 --retry-all-errors --max-time 10 "$HEALTH_URL"

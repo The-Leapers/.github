@@ -44,3 +44,11 @@ jobs:
       working-directory: tests/fixtures/python-app
       env: |
         EXAMPLE_SETTING=placeholder
+
+  # Builds and scans; a pull request never pushes.
+  image-release:
+    uses: ./.github/workflows/image-release.yml
+    with:
+      image: ghcr.io/the-leapers/ci-fixture
+      context: tests/fixtures/image
+      dockerfile: tests/fixtures/image/Dockerfile
