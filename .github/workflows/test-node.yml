@@ -175,7 +175,11 @@ jobs:
           persist-credentials: false
       - *detect
       - *pnpm
-      - *node
+      # No cache: nothing is installed here, and saving a missing cache folder fails the job.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ steps.pm.outputs.node }}
+          package-manager-cache: false
       - name: Reject high and critical advisories this pull request adds
         env:
           PM: ${{ steps.pm.outputs.name }}
