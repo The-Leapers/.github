@@ -1,6 +1,6 @@
 # Shared pull request checks for Node repositories (ITD-075, ITD-076, ITD-078).
 # Call it from a repository's .github/workflows/ci.yml; see templates/ci.yml.
-# Scripts are inline on purpose: a called workflow cannot read files from this private repository.
+# Scripts are inline on purpose: a called workflow runs on the caller's checkout, not on this repository.
 name: test-node
 
 on:
@@ -46,111 +46,11 @@ defaults:
 
 jobs:
   scope:
-    name: scope
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      static: ${{ steps.plan.outputs.static }}
-      test: ${{ steps.plan.outputs.test }}
-      integration: ${{ steps.plan.outputs.integration }}
-      build: ${{ steps.plan.outputs.build }}
-      audit: ${{ steps.plan.outputs.audit }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Decide which jobs run
-        id: plan
-        env:
-          EVENT: ${{ github.event_name }}
-          DRAFT: ${{ github.event.pull_request.draft }}
-          STAGE: ${{ inputs.stage }}
-          DATABASE: ${{ inputs.database }}
-          BUILD: ${{ inputs.build }}
-        run: |
-          case "$STAGE" in production|development) ;; *) echo "::error::stage must be production or development"; exit 1 ;; esac
-          case "$DATABASE" in none|postgres) ;; *) echo "::error::database must be none or postgres"; exit 1 ;; esac
-
-          code=true r2=true deps=true
-          if [[ "$EVENT" == pull_request ]]; then
-            # A pull request is checked out as a merge commit; its first parent is the base branch.
-            base=$(git rev-parse 'HEAD^1')
-            changed() { ! git diff --quiet --no-renames "$base" HEAD -- "$@"; }
-
-            # Only listed paths changed: nothing to test. No list or an empty diff: test.
-            exclude=()
-            if [[ -s .github/no-ci-paths.txt ]]; then
-              while IFS= read -r path || [[ -n "$path" ]]; do
-                case "$path" in ''|'#'*) continue ;; esac
-                exclude+=(":(top,exclude,glob)$path")
-              done < .github/no-ci-paths.txt
-            fi
-            if [[ ${#exclude[@]} -gt 0 ]] && changed ':(top)' && ! changed ':(top)' "${exclude[@]}"; then
-              code=false
-            fi
-
-            # R2 paths are always tested at production level. Default list until risk.yml exists.
-            changed ':(glob).github/**' ':(glob)**/migrations/**' ':(glob)**/auth/**' ':(glob)**/scoring/**' \
-              ':(glob)deploy/**' ':(glob)infra/**' || r2=false
-            changed ':(glob)**/package.json' ':(glob)**/package-lock.json' ':(glob)**/pnpm-lock.yaml' \
-              ':(glob)**/pnpm-workspace.yaml' || deps=false
-          fi
-
-          full=false ready=true
-          if [[ "$STAGE" == production || "$r2" == true ]]; then full=true; fi
-          if [[ "$DRAFT" == true ]]; then ready=false; fi
-
-          on() { local v; for v in "$@"; do [[ "$v" == true ]] || { echo false; return; }; done; echo true; }
-          early=false; if [[ "$full" == true || "$ready" == true ]]; then early=true; fi
-          db=false; if [[ "$DATABASE" != none ]]; then db=true; fi
-          {
-            echo "static=$code"
-            echo "test=$(on "$code" "$early")"
-            echo "integration=$(on "$code" "$ready" "$full" "$db")"
-            echo "build=$(on "$code" "$ready" "$BUILD")"
-            echo "audit=$(on "$code" "$deps")"
-          } | tee -a "$GITHUB_OUTPUT"
-
-      - name: Check the pull request title
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        env:
-          TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          pattern='^(feat|fix|docs|chore|refactor|perf|test|ci|build|style|revert)(\([a-z0-9._/-]+\))?!?: .+'
-          if [[ ! "$TITLE" =~ $pattern ]]; then
-            echo "::error::PR title must follow Conventional Commits, e.g. fix(auth): reject expired tokens (ITD-001). Fix the title, then push a commit or close and reopen the pull request; a re-run still sees the old title."
-            exit 1
-          fi
-
-      - name: Scan the pull request's commits for secrets
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        run: |
-          docker run --rm -v "$PWD:/repo:ro" -w /repo \
-            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
-            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
-            git --redact --no-banner --verbose --log-opts="$(git rev-parse 'HEAD^1')..$(git rev-parse 'HEAD^2')" .
-
-      - name: Check that deploy workflows ignore the same paths
-        if: ${{ !cancelled() }}
-        run: |
-          python3 - <<'PY'
-          import pathlib, sys, yaml
-          listing = pathlib.Path(".github/no-ci-paths.txt")
-          listed = [l.strip() for l in listing.read_text().splitlines() if l.strip() and not l.startswith("#")] if listing.exists() else []
-          bad = False
-          for path in sorted(pathlib.Path(".github/workflows").glob("*.y*ml")):
-              data = yaml.safe_load(path.read_text()) or {}
-              trigger = data.get("on", data.get(True))  # YAML 1.1 reads the key `on` as true
-              push = trigger.get("push") if isinstance(trigger, dict) else None
-              ignored = (push or {}).get("paths-ignore")
-              if ignored is not None and ignored != listed:
-                  print(f"::error file={path}::paths-ignore differs from .github/no-ci-paths.txt (ITD-075)")
-                  bad = True
-          sys.exit(bad)
-          PY
-
+    uses: ./.github/workflows/scope.yml
+    with:
+      stage: ${{ inputs.stage }}
+      database: ${{ inputs.database }}
+      build: ${{ inputs.build }}
 
   static:
     name: static

@@ -1,0 +1,24 @@
+# Copy to .github/workflows/ci.yml in a Python repository.
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  standard:
+    uses: The-Leapers/.github/.github/workflows/test-python.yml@v1
+    with:
+      stage: ${{ vars.XLAB_STAGE || 'production' }} # production | development
+      database: none # none | postgres
+      # Placeholders for tests. Never a secret.
+      # env: |
+      #   EXAMPLE_SETTING=placeholder
+  # Project-specific checks go here as separate jobs.

@@ -35,3 +35,12 @@ jobs:
       working-directory: tests/fixtures/node-app
       env: |
         EXAMPLE_SETTING=placeholder
+
+  test-python:
+    uses: ./.github/workflows/test-python.yml
+    with:
+      stage: production
+      database: postgres
+      working-directory: tests/fixtures/python-app
+      env: |
+        EXAMPLE_SETTING=placeholder
