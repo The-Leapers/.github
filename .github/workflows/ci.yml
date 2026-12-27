@@ -23,8 +23,10 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s tests -v
       - run: python3 tools/check_levels.py
+      # actionlint 1.7.12 does not know job.workflow_repository and job.workflow_sha yet; only that message is ignored.
       - name: actionlint
-        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+        run: >-
+          docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color -ignore 'property "workflow_(repository|sha)" is not defined'
 
   # Runs the shared workflow of this commit on a small app, with a real PostgreSQL.
   test-node:
@@ -44,6 +46,15 @@ jobs:
       working-directory: tests/fixtures/python-app
       env: |
         EXAMPLE_SETTING=placeholder
+
+  migration-check:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/migration-check.yml
+    with:
+      directory: tests/fixtures/migrations
 
   # Builds and scans; a pull request never pushes.
   image-release:
