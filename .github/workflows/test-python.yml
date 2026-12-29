@@ -40,41 +40,15 @@ jobs:
       database: ${{ inputs.database }}
       build: false
 
-  static:
-    name: static
+  # One job on purpose: GitHub bills every job rounded up to a full minute, and separate jobs each installed the
+  # dependencies again. A step is skipped only when scope decided so; every check runs even if an earlier one failed.
+  # `ci` is the check name repositories rely on.
+  ci:
+    name: ci
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.static != 'false' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: ${{ inputs.working-directory }}
-    steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # uv also installs the Python version named in .python-version or requires-python.
-      - &uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.14.0"
-          enable-cache: true
-          cache-dependency-glob: ${{ inputs.working-directory }}/uv.lock
-      # --locked fails when uv.lock is missing or does not match pyproject.toml.
-      - &install
-        name: Install dependencies
-        run: uv sync --locked
-      - run: uv run --no-sync ruff check .
-      - run: uv run --no-sync ruff format --check .
-      - run: uv run --no-sync pyright
-
-  test:
-    name: test
-    needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.test != 'false' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -87,42 +61,45 @@ jobs:
         ports: ["5432:5432"]
         options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
-      - *checkout
-      - *uv
-      - *install
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.scope.outputs.static != 'false'
+        with:
+          fetch-depth: 2 # audit compares with the base branch
+          persist-credentials: false
+      # uv also installs the Python version named in .python-version or requires-python.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: needs.scope.outputs.static != 'false'
+        with:
+          version: "0.14.0"
+          enable-cache: true
+          cache-dependency-glob: ${{ inputs.working-directory }}/uv.lock
+      # --locked fails when uv.lock is missing or does not match pyproject.toml.
+      - name: Install dependencies
+        id: install
+        if: needs.scope.outputs.static != 'false'
+        run: uv sync --locked
+      - run: uv run --no-sync ruff check .
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.scope.outputs.static != 'false' }}
+      - run: uv run --no-sync ruff format --check .
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.scope.outputs.static != 'false' }}
+      - run: uv run --no-sync pyright
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.scope.outputs.static != 'false' }}
       - name: Set test environment
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           CI_ENV: ${{ inputs.env }}
         run: printf '%s\n' "$CI_ENV" >> "$GITHUB_ENV"
       # pytest exits non-zero when it collects no test, so a missing suite stays visible.
       - run: uv run --no-sync pytest -m "not integration"
-      - if: needs.scope.outputs.integration == 'true'
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.scope.outputs.test != 'false' }}
+      - run: uv run --no-sync pytest -m integration
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.scope.outputs.integration == 'true' }}
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
-        run: uv run --no-sync pytest -m integration
-
-  audit:
-    name: audit
-    needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.audit != 'false' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: ${{ inputs.working-directory }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      # No cache: nothing is installed here, and saving a missing cache folder fails the job.
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.14.0"
-          enable-cache: false
       # uv reports no severity, so unlike test-node every added advisory fails.
       # `uv audit` is a preview command; its JSON is only as stable as the uv version pinned above.
       - name: Reject advisories this pull request adds
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.scope.outputs.audit != 'false' }}
         env:
           EVENT: ${{ github.event_name }}
         run: |
@@ -158,28 +135,11 @@ jobs:
               print(f"::error::{row['dependency']['name']} {row['dependency']['version']} {row['id']} (fixed in: {fixed})")
           sys.exit(bool(added))
           PY
-
-  # The only required check. A job may be skipped only when scope decided so.
-  ci:
-    name: ci
-    needs: [scope, static, test, audit]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - name: Check every result
+      # Also catches a bad title, a leaked secret or a scope job that never decided.
+      - name: Require the scope job
+        if: ${{ !cancelled() }}
+        working-directory: ${{ github.workspace }} # the input folder is missing when checkout was skipped
         env:
-          NEEDS: ${{ toJSON(needs) }}
+          SCOPE: ${{ needs.scope.result }}
         run: |
-          python3 - <<'PY'
-          import json, os, sys
-          needs = json.loads(os.environ["NEEDS"])
-          planned = needs["scope"]["outputs"]
-          failed = False
-          for job, data in needs.items():
-              skipped_by_plan = data["result"] == "skipped" and needs["scope"]["result"] == "success" and planned.get(job) == "false"
-              ok = data["result"] == "success" or skipped_by_plan
-              print(f"{'ok  ' if ok else 'FAIL'} {job}: {data['result']}")
-              failed |= not ok
-          sys.exit(failed)
-          PY
+          if [[ "$SCOPE" != success ]]; then echo "::error::scope: $SCOPE"; exit 1; fi
