@@ -17,7 +17,7 @@ def jobs(name):
 
 
 NODE, PYTHON = jobs("test-node"), jobs("test-python")
-JOBS = {**NODE, "scope": jobs("scope")["scope"], "audit-python": PYTHON["audit"]}
+JOBS = {"ci": NODE["ci"], "scope": jobs("scope")["scope"], "ci-python": PYTHON["ci"]}
 LIST = "# comment\ntasks/**\nAGENTS.md\n"
 GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
 
@@ -163,7 +163,7 @@ class AuditTest(RepositoryTest):
         fake = binary / manager
         fake.write_text(f'#!/bin/bash\ncat "{binary}/$(cat {lock})"\nexit 1\n')
         fake.chmod(0o755)
-        return self.run_script("audit", "Reject high and critical advisories this pull request adds", PM=manager,
+        return self.run_script("ci", "Reject high and critical advisories this pull request adds", PM=manager,
                                LOCK=lock, EVENT="pull_request", PATH=f"{binary}:{os.environ['PATH']}")
 
     @staticmethod
@@ -210,7 +210,7 @@ class PythonAuditTest(RepositoryTest):
         binary.mkdir()
         (binary / "uv").write_text("#!/bin/bash\ncat uv.lock\nexit 1\n")
         (binary / "uv").chmod(0o755)
-        return self.run_script("audit-python", "Reject advisories this pull request adds",
+        return self.run_script("ci-python", "Reject advisories this pull request adds",
                                EVENT="pull_request", PATH=f"{binary}:{os.environ['PATH']}")
 
     @staticmethod
@@ -235,20 +235,43 @@ class PythonAuditTest(RepositoryTest):
 
 
 class ResultTest(RepositoryTest):
-    def result(self, scope="success", plan=None, **jobs):
-        needs = {"scope": {"result": scope, "outputs": plan or {}}}
-        needs.update({job: {"result": jobs.get(job, "success"), "outputs": {}} for job in ("static", "test", "build", "audit")})
-        return self.run_script("ci", "Check every result", NEEDS=json.dumps(needs)).returncode
+    def test_only_a_successful_scope_job_passes(self):
+        for result, code in (("success", 0), ("failure", 1), ("cancelled", 1), ("skipped", 1), ("", 1)):
+            with self.subTest(result=result):
+                self.assertEqual(self.run_script("ci", "Require the scope job", SCOPE=result).returncode, code)
 
-    def test_results(self):
-        skip = {"static": "false", "test": "false", "build": "false", "audit": "false"}
-        skipped = {job: "skipped" for job in skip}
-        self.assertEqual(self.result(), 0)
-        self.assertEqual(self.result(plan=skip, **skipped), 0)
-        self.assertEqual(self.result(plan={**skip, "test": "true"}, **skipped), 1)
-        self.assertEqual(self.result(scope="failure", plan=skip, **skipped), 1)
-        self.assertEqual(self.result(test="failure"), 1)
-        self.assertEqual(self.result(build="cancelled", plan=skip), 1)
+
+class StepTest(unittest.TestCase):
+    """Each check is a step of one job; it may be skipped only when scope decided so."""
+    CHECKS = {
+        "test-node": (NODE, {"run lint": "static", "run typecheck": "static", "run test": "test",
+                             "run test:integration": "integration", "run build": "build", "audit --json": "audit"}),
+        "test-python": (PYTHON, {"ruff check": "static", "ruff format": "static", "pyright": "static",
+                                 '-m "not integration"': "test", "-m integration": "integration", "uv audit": "audit"}),
+    }
+
+    def test_every_check_follows_its_own_scope_output(self):
+        for name, (workflow, checks) in self.CHECKS.items():
+            steps = workflow["ci"]["steps"]
+            for command, output in checks.items():
+                with self.subTest(workflow=name, command=command):
+                    found = [s for s in steps if re.search(re.escape(command) + r"(?![\w:])", s.get("run", ""))]
+                    self.assertEqual(len(found), 1)
+                    # An empty output (scope never decided) runs the check; integration needs the database service.
+                    test = "== 'true'" if output == "integration" else "!= 'false'"
+                    self.assertEqual(found[0]["if"], "${{ !cancelled() && steps.install.outcome == 'success' && "
+                                                     f"needs.scope.outputs.{output} {test} }}}}")
+
+    def test_no_check_can_fail_quietly(self):
+        for workflow in (NODE, PYTHON):
+            self.assertNotIn("continue-on-error", json.dumps(workflow))
+
+    def test_the_result_does_not_need_the_input_folder(self):
+        """Checkout is skipped for a documents-only change, so the working directory does not exist."""
+        for workflow in (NODE, PYTHON):
+            last = workflow["ci"]["steps"][-1]
+            self.assertEqual((last["name"], last["if"]), ("Require the scope job", "${{ !cancelled() }}"))
+            self.assertEqual(last["working-directory"], "${{ github.workspace }}")
 
 
 class PinTest(unittest.TestCase):
@@ -259,20 +282,13 @@ class PinTest(unittest.TestCase):
                 if not target.startswith("./"):
                     self.assertRegex(target, r"@[0-9a-f]{40}$", path.name)
 
-    def test_ci_waits_for_every_job(self):
+    def test_ci_is_the_only_job_after_scope(self):
         for workflow in (NODE, PYTHON):
-            self.assertEqual(set(workflow["ci"]["needs"]), set(workflow) - {"ci"})
-
-    def test_audit_does_not_cache(self):
-        """audit installs nothing, so saving a package cache fails the job when no cache exists yet."""
-        node = next(s for s in NODE["audit"]["steps"] if "setup-node" in s.get("uses", ""))
-        uv = next(s for s in PYTHON["audit"]["steps"] if "setup-uv" in s.get("uses", ""))
-        self.assertNotIn("cache", node["with"])
-        self.assertIs(node["with"]["package-manager-cache"], False)
-        self.assertIs(uv["with"]["enable-cache"], False)
+            self.assertEqual(set(workflow), {"scope", "ci"})
+            self.assertEqual((workflow["ci"]["needs"], workflow["ci"]["if"]), ("scope", "${{ !cancelled() }}"))
 
     def test_result_check_is_the_same_everywhere(self):
-        self.assertEqual(NODE["ci"]["steps"], PYTHON["ci"]["steps"])
+        self.assertEqual(NODE["ci"]["steps"][-1], PYTHON["ci"]["steps"][-1])
 
 
 if __name__ == "__main__":
